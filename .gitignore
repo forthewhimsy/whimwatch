@@ -7,3 +7,5 @@ dist/
 # Never commit third-party mod files
 *.package
 *.ts4script
+
+.claude/settings.local.json
