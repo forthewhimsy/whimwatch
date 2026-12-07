@@ -1,1 +1,0 @@
-- Small tweak to the page script used by WhimWatch when logging in to sites to ensure the CloudFlare check doesn't result in an endless loop; No change in privacy preservation (thank you for reporting, @Soushirou and @xwordsthatkillx!)
