@@ -81,7 +81,7 @@ export function isChallengePage(html: string): boolean {
 export class HostQueue {
   private tails = new Map<string, Promise<unknown>>();
   private generation = 0;
-  constructor(private gapMs: (host: string) => number) {}
+  constructor(private gapMs: (host: string) => number) { }
 
   /** Requests queued before this call fail with CancelledError instead of running. */
   cancelPending(): void {
@@ -124,6 +124,9 @@ export function politeGap(host: string): number {
   if (host.endsWith('loverslab.com') || host.endsWith('patreon.com')) return 3000;
   return 600;
 }
+
+/** The body given for a challenge known by its response - the page itself was never read. */
+export const UNREAD_CHALLENGE = '<title>Just a moment...</title>';
 
 /** Plain Node fetcher (CLI, tests). No browser: Cloudflare-protected sources report as unavailable. */
 export function createNodeFetcher(queue = new HostQueue(politeGap)): Fetcher {

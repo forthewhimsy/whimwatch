@@ -1,4 +1,4 @@
-import { BrowserWindow, session, type Session, type WebContents } from 'electron';
+import { app, BrowserWindow, session, type Session, type WebContents } from 'electron';
 import {
   CancelledError,
   createNodeFetcher,
@@ -8,10 +8,12 @@ import {
   isChallengePage,
   LoadTimeoutError,
   politeGap,
+  UNREAD_CHALLENGE,
   VerificationRequiredError,
 } from '../core/fetcher.js';
 import type { BrowserSite } from '../shared/api.js';
-import { allowHiddenRequest, SITE_DOMAINS } from './request-filter.js';
+import { ChallengeTracker, settled } from './challenge.js';
+import { allowHiddenRequest, SITE_DOMAINS, siteUserAgent } from './request-filter.js';
 import { SiteSessionMode } from './session-mode.js';
 import { probeScript, SiteAccess, type SiteBrowser } from './site-access.js';
 
@@ -52,17 +54,13 @@ export function siteForUrl(url: string): BrowserSite | undefined {
   return undefined;
 }
 
-/** Chrome-like UA for this OS; the default Electron UA advertises "Electron/x". */
 export function browserUserAgent(): string {
-  const chrome = process.versions.chrome?.split('.')[0] ?? '144';
-  const os =
-    process.platform === 'win32'
-      ? 'Windows NT 10.0; Win64; x64'
-      : process.platform === 'darwin'
-        ? 'Macintosh; Intel Mac OS X 10_15_7'
-        : 'X11; Linux x86_64';
-  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chrome}.0.0.0 Safari/537.36`;
+  return siteUserAgent(app.userAgentFallback);
 }
+
+const challenges = new ChallengeTracker<WebContents>();
+/** How long a script waits for a page to stop loading before the page is called stuck. */
+const SETTLE_TIMEOUT_MS = 5000;
 
 const hardened = new WeakSet<Session>();
 const sessionMode = new SiteSessionMode();
@@ -210,6 +208,8 @@ export class BrowserPool implements SiteBrowser {
       }
     });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const wc = win.webContents;
+    wc.on('did-navigate', (_event, url) => challenges.committed(wc, url));
     this.windows.set(site, win);
     return win;
   }
@@ -227,6 +227,11 @@ export class BrowserPool implements SiteBrowser {
         (w) => !w.isDestroyed() && !w.isVisible() && w.webContents.id === details.webContentsId,
       );
       callback({ cancel: hidden && !allowHiddenRequest(site, details.url, details.resourceType) });
+    });
+    // Noted before the page exists, so nothing is ever run in a challenge: it fails if watched.
+    ses.webRequest.onHeadersReceived((details, callback) => {
+      challenges.responded(details.url, details.responseHeaders);
+      callback({});
     });
   }
 
@@ -278,7 +283,8 @@ export class BrowserPool implements SiteBrowser {
         this.stopWatching(site);
         return;
       }
-      if (failed) return;
+      // A page still loading may turn out to be a challenge, and a script queued now would run in it.
+      if (failed || wc.isLoadingMainFrame()) return;
       void pageState(wc).then(
         (page) => {
           if (win.isDestroyed() || !this.watchers.has(site) || failed) return;
@@ -309,6 +315,7 @@ export class BrowserPool implements SiteBrowser {
   }
 
   dispose(): void {
+    challenges.clear();
     this.disposing = true;
     for (const site of [...this.watchers.keys()]) this.stopWatching(site);
     for (const win of this.windows.values()) if (!win.isDestroyed()) win.destroy();
@@ -330,6 +337,7 @@ export class BrowserPool implements SiteBrowser {
    * site held back with nothing on screen to act on.
    */
   reset(site: BrowserSite): void {
+    challenges.clear();
     const win = this.windows.get(site);
     this.windows.delete(site);
     this.stopWatching(site);
@@ -395,7 +403,8 @@ export class BrowserPool implements SiteBrowser {
    */
   async runScript<T>(site: BrowserSite, pageUrl: string, script: string): Promise<T> {
     const win = this.window(site);
-    if (!win.webContents.getURL().startsWith(new URL(pageUrl).origin)) {
+    const wc = win.webContents;
+    if (challenges.isChallenged(wc) || !wc.getURL().startsWith(new URL(pageUrl).origin)) {
       const page = await this.loadPage(site, pageUrl);
       // The page it landed on is a challenge: nothing run in it would mean anything.
       if (isChallengePage(page.body)) {
@@ -403,7 +412,14 @@ export class BrowserPool implements SiteBrowser {
         throw new VerificationRequiredError(SITES[site].label);
       }
     }
-    return (await win.webContents.executeJavaScript(script, true)) as T;
+    // No user gesture here either (see pageState).
+    if (!(await settled(wc, SETTLE_TIMEOUT_MS))) throw new LoadTimeoutError(pageUrl);
+    if (wc.isDestroyed()) throw new CancelledError();
+    if (challenges.isChallenged(wc)) {
+      this.access.requestVerification(site);
+      throw new VerificationRequiredError(SITES[site].label);
+    }
+    return (await wc.executeJavaScript(script)) as T;
   }
 }
 
@@ -448,11 +464,13 @@ function navigate(wc: WebContents, url: string): Promise<void> {
 }
 
 async function pageState(wc: WebContents): Promise<{ html: string; loading: boolean }> {
+  if (!challenges.isChallenged(wc) && !(await settled(wc, SETTLE_TIMEOUT_MS))) return { html: '', loading: true };
   if (wc.isDestroyed()) throw new CancelledError();
+  if (challenges.isChallenged(wc)) return { html: UNREAD_CHALLENGE, loading: false };
   try {
+    // No user gesture: a page must not see a click nobody made, least of all one checking for bots.
     return (await wc.executeJavaScript(
       '({ html: document.documentElement.outerHTML, loading: document.readyState === "loading" })',
-      true,
     )) as { html: string; loading: boolean };
   } catch {
     // The document is being replaced mid-navigation.

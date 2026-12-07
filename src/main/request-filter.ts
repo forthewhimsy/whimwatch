@@ -26,3 +26,24 @@ export function allowHiddenRequest(site: BrowserSite, url: string, resourceType:
   if (!SITE_DOMAINS[site].some((d) => host === d || host.endsWith(`.${d}`))) return false;
   return !HEAVY.has(resourceType);
 }
+
+/**
+ * Electron's own user agent with only the app's name taken out, so sites aren't
+ * told who uses WhimWatch. No claim to be Chrome: Cloudflare's check
+ * loops for a browser that says so and doesn't behave like said browser.
+ */
+export function siteUserAgent(electronUserAgent: string): string {
+  return electronUserAgent.replace(/(\(KHTML, like Gecko\) ).*?(?=Chrome\/)/, '$1');
+}
+
+/** An address as a response names it: without the part after `#`, which is never sent. */
+export function pageAddress(url: string): string {
+  return url.split('#', 1)[0]!;
+}
+
+/** Whether a response is a Cloudflare challenge, by the header it puts on every one of them. */
+export function isChallengeResponse(headers: Record<string, string[]> | undefined): boolean {
+  return Object.entries(headers ?? {}).some(
+    ([name, values]) => name.toLowerCase() === 'cf-mitigated' && values.some((v) => v.trim().toLowerCase() === 'challenge'),
+  );
+}

@@ -18,7 +18,8 @@ import {
   waitForDataRemoval,
   WINDOWS_REMOVAL_SCRIPT,
 } from '../src/main/privacy.js';
-import { allowHiddenRequest, SITE_DOMAINS } from '../src/main/request-filter.js';
+import { isChallengePage, UNREAD_CHALLENGE } from '../src/core/fetcher.js';
+import { allowHiddenRequest, isChallengeResponse, pageAddress, SITE_DOMAINS, siteUserAgent } from '../src/main/request-filter.js';
 import { SiteSessionMode } from '../src/main/session-mode.js';
 import { afterNavigation, isSignInRejection, PASSWORD_HELP, signInProvider } from '../src/main/sign-in-provider.js';
 import { t } from '../src/shared/i18n/index.js';
@@ -268,5 +269,24 @@ describe('package reading limits', () => {
     expect(bomb.length).toBeLessThan(16 * 1024);
     expect(() => inflateResource(bomb, 1024)).toThrow(DbpfError);
     expect(inflateResource(deflateSync(Buffer.from('<?xml?>')), 7).toString()).toBe('<?xml?>');
+  });
+});
+
+describe('what sites are told about the browser', () => {
+  const electron = (app: string) =>
+    `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ${app}Chrome/152.0.7977.130 Electron/44.5.1 Safari/537.36`;
+
+  it('leaves out the name of the app, and nothing else', () => {
+    expect(siteUserAgent(electron('WhimWatch/0.4.2 '))).toBe(electron(''));
+    expect(siteUserAgent(electron('Whim Watch/0.4.2 '))).toBe(electron(''));
+    expect(siteUserAgent(electron(''))).toBe(electron(''));
+  });
+
+  it('knows a challenge from its response, without reading the page', () => {
+    expect(isChallengeResponse({ 'CF-Mitigated': ['challenge'] })).toBe(true);
+    expect(isChallengeResponse({ 'content-type': ['text/html'] })).toBe(false);
+    expect(isChallengeResponse(undefined)).toBe(false);
+    expect(isChallengePage(UNREAD_CHALLENGE)).toBe(true);
+    expect(pageAddress('https://www.loverslab.com/a?b=1#c')).toBe('https://www.loverslab.com/a?b=1');
   });
 });
